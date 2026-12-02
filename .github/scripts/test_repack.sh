@@ -233,6 +233,17 @@ assert_pass() {
   fi
 }
 
+assert_not_grep() {
+  local label="$1"
+  local pattern="$2"
+  local file="$3"
+  if grep -q "${pattern}" "${file}"; then
+    echo "FAIL [${label}]: unexpected match for '${pattern}' in ${file}" >&2
+    cat "${file}" >&2
+    exit 1
+  fi
+}
+
 SHA1="0123456789abcdef0123456789abcdef01234567"
 SHA2="fedcba9876543210fedcba9876543210fedcba98"
 TS_BUILD="2026-11-22 14:00:00+00:00"
@@ -269,8 +280,8 @@ grep -q "${TS_BUILD}" "${state}/published_notes.md"
 state="$(prepare_standard_case "existing_skip")"
 echo "200" > "${state}/own_tag_status"
 assert_pass "2. existing skip" run_repack "${state}" 0
-! grep -q "releases/assets/" "${state}/calls.log"
-! grep -q "release create" "${state}/calls.log"
+assert_not_grep "2. existing skip" "releases/assets/" "${state}/calls.log"
+assert_not_grep "2. existing skip" "release create" "${state}/calls.log"
 
 # 3. Existing release (DRY_RUN=1) downloads and verifies without publish
 state="$(prepare_standard_case "existing_dry_run")"
@@ -278,7 +289,7 @@ echo "200" > "${state}/own_tag_status"
 assert_pass "3. existing dry-run" run_repack "${state}" 1
 grep -q "releases/assets/101" "${state}/calls.log"
 grep -q "releases/assets/102" "${state}/calls.log"
-! grep -q "release create" "${state}/calls.log"
+assert_not_grep "3. existing dry-run" "release create" "${state}/calls.log"
 
 # 4. Non-404 API error on own tag check fails
 state="$(prepare_standard_case "api_500")"
@@ -319,7 +330,7 @@ write_release_json "${state}/upstream_1.json" \
   102 "$(sha_of "${state}/asset_102.zip")" "2026-11-22T14:02:00Z"
 echo "404" > "${state}/own_tag_status"
 assert_fail "7. stale asset" run_repack "${state}" 0
-! grep -q "releases/assets/" "${state}/calls.log"
+assert_not_grep "7. stale asset" "releases/assets/" "${state}/calls.log"
 
 # 8. Mid-run upstream change fails before release create
 state="$(prepare_standard_case "mid_run_change")"
@@ -329,7 +340,7 @@ write_release_json "${state}/upstream_2.json" \
   102 "$(sha_of "${state}/asset_102.zip")" "${TS_ISO}"
 echo "404" > "${state}/own_tag_status"
 assert_fail "8. mid-run upstream change" run_repack "${state}" 0
-! grep -q "release create" "${state}/calls.log"
+assert_not_grep "8. mid-run upstream change" "release create" "${state}/calls.log"
 
 # 9. Digest mismatch fails
 state="$(prepare_standard_case "bad_digest")"
@@ -347,7 +358,7 @@ write_release_json "${state}/upstream_1.json" \
   102 "" "${TS_ISO}"
 echo "404" > "${state}/own_tag_status"
 assert_fail "10. missing digest on 2nd asset" run_repack "${state}" 0
-! grep -q "releases/assets/" "${state}/calls.log"
+assert_not_grep "10. missing digest on 2nd asset" "releases/assets/" "${state}/calls.log"
 
 # 11. Multiple AppImage files in one ZIP fail
 state="$(setup_case "multi_appimage")"
