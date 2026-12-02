@@ -23,9 +23,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}" || git fetch --no-tags --depth=1 origin "${GITHUB_REF}"
+          git checkout -q --detach FETCH_HEAD
 
       - name: Lint scripts
         run: shellcheck .github/scripts/repack.sh .github/scripts/test_repack.sh
@@ -48,9 +52,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}" || git fetch --no-tags --depth=1 origin "${GITHUB_REF}"
+          git checkout -q --detach FETCH_HEAD
 
       - name: Check, verify, unpack and publish
         env:
