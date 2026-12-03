@@ -7,11 +7,17 @@ Original Repository: https://github.com/DevilXD/TwitchDropsMiner
 
 ## How it works
 
-A GitHub Actions workflow ([`repack.yml`](.github/workflows/repack.yml)) runs every 12 hours, can be started manually, and runs as a dry-run on pull requests that modify it.
+A GitHub Actions workflow ([`repack.yml`](.github/workflows/repack.yml)) delegates the pipeline logic to [`.github/scripts/repack.sh`](.github/scripts/repack.sh) and uses no third-party GitHub Actions (so it stays compatible with `allowed_actions: local_only`). It defines two jobs:
 
-1. It reads the upstream pre-release `dev-build` and extracts the `Reference commit` from its release notes.
-2. If a release named `dev-<first 7 chars of that commit>` already exists in this repository, the run ends without doing anything.
-3. Otherwise it downloads the upstream ZIP files `Twitch.Drops.Miner.Linux.AppImage-x86_64.zip` and `Twitch.Drops.Miner.Linux.AppImage-aarch64.zip`, verifies their SHA-256 digests against the upstream release API, extracts the `.AppImage` files and publishes them together with `SHA256SUMS` as a release.
+- **`repack`** (`schedule` every 12 hours and `workflow_dispatch`, `contents: write`): checks upstream, verifies assets, and publishes new releases.
+- **`test`** (`pull_request` touching `.github/workflows/repack.yml` or `.github/scripts/**`, `contents: read`): runs `shellcheck`, the offline mock test suite ([`.github/scripts/test_repack.sh`](.github/scripts/test_repack.sh)), and a live dry-run (`DRY_RUN=1`).
+
+Pipeline steps:
+
+1. Reads the upstream pre-release `dev-build` and extracts `Reference commit` and `Last build date` (falling back to `published_at`).
+2. Exits early if a release named `dev-<first 7 chars of that commit>` already exists in this repository (unless running in dry-run mode).
+3. Pre-flight validates both upstream ZIP assets (`Twitch.Drops.Miner.Linux.AppImage-x86_64.zip` and `Twitch.Drops.Miner.Linux.AppImage-aarch64.zip`) for presence, `sha256:` digest, and timestamp consistency (within 30 minutes of the build date and each other) before downloading.
+4. Downloads both ZIPs (with retries), verifies their SHA-256 digests against the upstream release API, extracts exactly one `.AppImage` per archive, computes `SHA256SUMS`, re-checks upstream `dev-build` for mid-run updates, and publishes the release.
 
 No upstream source code is stored in this repository.
 

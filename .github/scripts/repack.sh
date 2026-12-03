@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check, verify, unpack, and publish upstream TwitchDropsMiner Linux AppImages.
+# Env: UPSTREAM, UPSTREAM_TAG, MAX_DRIFT_SECONDS, RETRY_ATTEMPTS, RETRY_DELAY, DRY_RUN, GITHUB_REPOSITORY.
 set -euo pipefail
 
 UPSTREAM="${UPSTREAM:-DevilXD/TwitchDropsMiner}"
@@ -8,6 +10,7 @@ RETRY_ATTEMPTS="${RETRY_ATTEMPTS:-3}"
 RETRY_DELAY="${RETRY_DELAY:-2}"
 DRY_RUN="${DRY_RUN:-0}"
 
+# Defense-in-depth: never publish during pull_request runs even if DRY_RUN is unset.
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
   DRY_RUN=1
 fi
@@ -109,6 +112,7 @@ for name in "${ASSETS[@]}"; do
     exit 1
   fi
 
+  # Use '|' so bash IFS does not collapse consecutive whitespace on empty fields.
   IFS='|' read -r asset_id digest updated_at <<<"${asset_meta}"
 
   if [[ -z "${asset_id}" ]]; then
@@ -126,6 +130,7 @@ for name in "${ASSETS[@]}"; do
     exit 1
   fi
 
+  # Reject assets too far from BUILD_DATE to avoid mixing files from a rolling dev-build mid-update.
   asset_epoch="$(date -u -d "${updated_at}" +%s)"
   drift=$(( asset_epoch - build_epoch ))
   if (( drift < 0 )); then
@@ -180,6 +185,7 @@ for i in "${!ASSETS[@]}"; do
   d="${WORK_DIR}/unpack_${name%.zip}"
   mkdir -p "${d}"
   unzip -o -q "${WORK_DIR}/dl/${name}" -d "${d}"
+  # Require exactly one .AppImage per ZIP and reject '#' because gh release create treats it as a display-label separator.
   mapfile -d '' matches < <(find "${d}" -type f -name '*.AppImage' -print0)
   if (( ${#matches[@]} == 0 )); then
     echo "::error::Keine .AppImage-Datei in ${name} gefunden"
@@ -225,6 +231,7 @@ RELEASE_FILES+=("${WORK_DIR}/release_assets/SHA256SUMS")
 ls -l "${RELEASE_FILES[@]}"
 cat "${WORK_DIR}/notes.md"
 
+# Re-check upstream metadata before publishing in case dev-build was replaced mid-run.
 RELEASE_JSON_AFTER="$(retry gh api "repos/${UPSTREAM}/releases/tags/${UPSTREAM_TAG}")"
 BODY_AFTER="$(jq -r '.body // ""' <<<"${RELEASE_JSON_AFTER}")"
 SHA_AFTER="$(extract_sha "${BODY_AFTER}")"

@@ -9,11 +9,13 @@ on:
       - ".github/workflows/repack.yml"
       - ".github/scripts/**"
 
+# Serialize all publishing runs regardless of branch; isolate PR dry-runs per ref.
 concurrency:
   group: repack-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: false
 
 jobs:
+  # Read-only validation job for PRs so unreviewed changes cannot publish releases.
   test:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -22,6 +24,7 @@ jobs:
       contents: read
 
     steps:
+      # Use raw git fetch instead of actions/checkout (repo enforces local_only actions and avoids storing credentials).
       - name: Checkout repository
         shell: bash
         run: |
@@ -43,6 +46,7 @@ jobs:
           DRY_RUN: "1"
         run: bash .github/scripts/repack.sh
 
+  # Write-enabled publishing job for scheduled and manual runs.
   repack:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -51,6 +55,7 @@ jobs:
       contents: write
 
     steps:
+      # Same credential-free local_only checkout as the test job.
       - name: Checkout repository
         shell: bash
         run: |
