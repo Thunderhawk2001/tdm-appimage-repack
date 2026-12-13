@@ -76,6 +76,7 @@ appimage_tool() {
 import glob
 import hashlib
 import os
+import re
 import struct
 import sys
 
@@ -164,6 +165,48 @@ def cmd_snapshot_py(src_dir, snapshot_out):
     with open(snapshot_out, "w", encoding="utf-8") as f:
         for rel_path in sorted(entries):
             f.write(f"{rel_path}\t{entries[rel_path]}\n")
+
+
+def cmd_stamp_version(sqfs_root, patch_rev):
+    suffix = f"-{patch_rev}"
+
+    for desktop_path in sorted(glob.glob(os.path.join(sqfs_root, "*.desktop"))):
+        with open(desktop_path, "r", encoding="utf-8") as f:
+            orig = f.read()
+
+        def repl_desktop(m):
+            val = m.group(1).strip()
+            if not val or val.endswith(suffix):
+                return m.group(0)
+            return f"X-AppImage-Version={val}{suffix}"
+
+        updated = re.sub(r"^X-AppImage-Version=(.+)$", repl_desktop, orig, flags=re.MULTILINE)
+        if updated != orig:
+            with open(desktop_path, "w", encoding="utf-8") as f:
+                f.write(updated)
+            print(f"Stamped {os.path.basename(desktop_path)} with {suffix}")
+
+    version_py = os.path.join(sqfs_root, "usr", "src", "version.py")
+    if os.path.isfile(version_py):
+        with open(version_py, "r", encoding="utf-8") as f:
+            orig = f.read()
+
+        def repl_ver(m):
+            val = m.group(2)
+            if val.endswith(suffix):
+                return m.group(0)
+            return f"{m.group(1)}{val}{suffix}{m.group(3)}"
+
+        updated = re.sub(
+            r'^(__version__\s*=\s*["\'])([^"\']+)(["\'])',
+            repl_ver,
+            orig,
+            flags=re.MULTILINE,
+        )
+        if updated != orig:
+            with open(version_py, "w", encoding="utf-8") as f:
+                f.write(updated)
+            print(f"Stamped usr/src/version.py with {suffix}")
 
 
 def cmd_clean_pyc(src_dir, snapshot_in):
@@ -271,6 +314,8 @@ def main():
         cmd_snapshot_py(*sys.argv[2:4])
     elif cmd == "clean-pyc":
         cmd_clean_pyc(*sys.argv[2:4])
+    elif cmd == "stamp-version":
+        cmd_stamp_version(*sys.argv[2:4])
     elif cmd == "update-md5":
         cmd_update_md5(*sys.argv[2:3])
     else:
@@ -349,6 +394,7 @@ patch_appimage() {
   fi
 
   if (( ${#arch_applied[@]} > 0 )); then
+    appimage_tool stamp-version "${sqfs_root}" "${PATCH_REV}"
     appimage_tool clean-pyc "${sqfs_root}/usr/src" "${app_work}/py_before.tsv"
     mksquashfs "${sqfs_root}" "${app_work}/repacked.sqfs" -root-owned -noappend -comp zstd -no-progress >/dev/null
     cat "${app_work}/runtime.bin" "${app_work}/repacked.sqfs" > "${target_path}.patched"

@@ -162,10 +162,13 @@ make_fake_appimage() {
   local appdir="${build_dir}/AppDir"
   local sqfs="${build_dir}/payload.sqfs"
   mkdir -p "${appdir}/usr/src/__pycache__"
+  printf '[Desktop Entry]\nName=Twitch Drops Miner\nX-AppImage-Version=16.dev.0123456\n' > "${appdir}/io.github.devilxd.twitchdropsminer.desktop"
   printf '%s' "${gui_content}" > "${appdir}/usr/src/gui.py"
   printf '%s' "${main_content}" > "${appdir}/usr/src/main.py"
+  printf '__version__ = "16.dev.0123456"\n' > "${appdir}/usr/src/version.py"
   printf 'FAKEPYC_GUI' > "${appdir}/usr/src/__pycache__/gui.cpython-310.pyc"
   printf 'FAKEPYC_MAIN' > "${appdir}/usr/src/__pycache__/main.cpython-310.pyc"
+  printf 'FAKEPYC_VER' > "${appdir}/usr/src/__pycache__/version.cpython-310.pyc"
 
   mksquashfs "${appdir}" "${sqfs}" -root-owned -noappend -comp zstd -no-progress >/dev/null
 
@@ -590,8 +593,11 @@ verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-aarch64.Ap
 for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
   grep -q 'per_campaign_canvas' "${vdir}/usr/src/gui.py"
   assert_not_grep "14. old content removed" "old_single_frame" "${vdir}/usr/src/gui.py"
+  grep -qx 'X-AppImage-Version=16.dev.0123456-p1' "${vdir}/io.github.devilxd.twitchdropsminer.desktop"
+  grep -qx '__version__ = "16.dev.0123456-p1"' "${vdir}/usr/src/version.py"
   [[ ! -e "${vdir}/usr/src/gui.py.orig" && ! -e "${vdir}/usr/src/gui.py.rej" ]]
   [[ ! -e "${vdir}/usr/src/__pycache__/gui.cpython-310.pyc" ]]
+  [[ ! -e "${vdir}/usr/src/__pycache__/version.cpython-310.pyc" ]]
   [[ -f "${vdir}/usr/src/__pycache__/main.cpython-310.pyc" ]]
 done
 (cd "${state}/published_files" && sha256sum -c SHA256SUMS >/dev/null)
