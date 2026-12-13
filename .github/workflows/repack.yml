@@ -2,6 +2,12 @@ name: Repack AppImage
 
 on:
   workflow_dispatch:
+    inputs:
+      patch_rev:
+        description: "Optional patch revision override (e.g. p2) when re-spinning an existing commit"
+        required: false
+        default: ""
+        type: string
   schedule:
     - cron: "0 */12 * * *"
   pull_request:
@@ -87,4 +93,5 @@ jobs:
       - name: Check, verify, unpack and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATCH_REV: ${{ inputs.patch_rev || 'p1' }}
         run: bash .github/scripts/repack.sh
