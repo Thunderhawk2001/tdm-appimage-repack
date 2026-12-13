@@ -51,8 +51,11 @@ case "${cmd}" in
     fi
 
     if [[ "${endpoint}" == repos/*/releases/tags/dev-* ]]; then
+      tag_name="${endpoint##*/}"
       status="404"
-      if [[ -f "${state}/own_tag_status" ]]; then
+      if [[ -f "${state}/tag_status_${tag_name}" ]]; then
+        status="$(cat "${state}/tag_status_${tag_name}")"
+      elif [[ -f "${state}/own_tag_status" ]]; then
         status="$(cat "${state}/own_tag_status")"
       fi
       case "${status}" in
@@ -136,6 +139,147 @@ with zipfile.ZipFile(zip_path, "w") as zf:
 PY
 }
 
+make_zip_from_file() {
+  local zip_path="$1"
+  local entry_name="$2"
+  local src_file="$3"
+  python3 - "$zip_path" "$entry_name" "$src_file" <<'PY'
+import sys, zipfile
+zip_path, entry_name, src_file = sys.argv[1:4]
+with zipfile.ZipFile(zip_path, "w") as zf:
+    zf.write(src_file, arcname=entry_name)
+PY
+}
+
+make_fake_appimage() {
+  local out_path="$1"
+  local e_machine="$2"
+  local gui_content="$3"
+  local main_content="${4:-$'def main():\n    return 0\n'}"
+
+  local build_dir
+  build_dir="$(mktemp -d "${TEST_ROOT}/mkapp.XXXXXX")"
+  local appdir="${build_dir}/AppDir"
+  local sqfs="${build_dir}/payload.sqfs"
+  mkdir -p "${appdir}/usr/src/__pycache__"
+  printf '%s' "${gui_content}" > "${appdir}/usr/src/gui.py"
+  printf '%s' "${main_content}" > "${appdir}/usr/src/main.py"
+  printf 'FAKEPYC_GUI' > "${appdir}/usr/src/__pycache__/gui.cpython-310.pyc"
+  printf 'FAKEPYC_MAIN' > "${appdir}/usr/src/__pycache__/main.cpython-310.pyc"
+
+  mksquashfs "${appdir}" "${sqfs}" -root-owned -noappend -comp zstd -no-progress >/dev/null
+
+  python3 - "${out_path}" "${e_machine}" "${sqfs}" <<'PY'
+import hashlib, struct, sys
+
+out_path, e_machine_str, sqfs_path = sys.argv[1:4]
+e_machine = int(e_machine_str)
+
+with open(sqfs_path, "rb") as f:
+    sqfs = f.read()
+
+e_ehsize = 64
+e_phoff = 64
+e_phentsize = 56
+e_phnum = 1
+md5_off = 120
+md5_sz = 16
+sig_off = 136
+sig_sz = 64
+shstr_off = 200
+shstrtab = b"\x00.shstrtab\x00.digest_md5\x00.sha256_sig\x00"
+shstr_padded = shstrtab.ljust(40, b"\x00")
+e_shoff = 240
+e_shentsize = 64
+e_shnum = 4
+rt_size = e_shoff + e_shentsize * e_shnum  # 496
+
+e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+ehdr = e_ident + struct.pack(
+    "<HHIQQQIHHHHHH",
+    2, e_machine, 1, 0x400000, e_phoff, e_shoff,
+    0, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, 1,
+)
+phdr = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, rt_size, rt_size, 0x1000)
+shdrs = b"".join([
+    struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, shstr_off, len(shstrtab), 0, 0, 1, 0),
+    struct.pack("<IIQQQQIIQQ", 11, 1, 2, 0, md5_off, md5_sz, 0, 0, 1, 0),
+    struct.pack("<IIQQQQIIQQ", 23, 1, 2, 0, sig_off, sig_sz, 0, 0, 1, 0),
+])
+
+runtime = bytearray(ehdr + phdr + (b"\x00" * md5_sz) + (b"\xaa" * sig_sz) + shstr_padded + shdrs)
+assert len(runtime) == rt_size
+
+hash_rt = bytearray(runtime)
+hash_rt[md5_off : md5_off + md5_sz] = b"\x00" * md5_sz
+hash_rt[sig_off : sig_off + sig_sz] = b"\x00" * sig_sz
+runtime[md5_off : md5_off + md5_sz] = hashlib.md5(bytes(hash_rt) + sqfs).digest()
+
+with open(out_path, "wb") as out:
+    out.write(runtime)
+    out.write(sqfs)
+PY
+
+  chmod +x "${out_path}"
+  rm -rf "${build_dir}"
+}
+
+verify_repacked_appimage() {
+  local appimage_path="$1"
+  local expected_machine="$2"
+  local unpack_dir="$3"
+  local sqfs_tmp="${unpack_dir}.sqfs"
+
+  [[ -x "${appimage_path}" ]]
+
+  python3 - "${appimage_path}" "${expected_machine}" "${sqfs_tmp}" <<'PY'
+import hashlib, struct, sys
+
+app_path, exp_machine_str, sqfs_out = sys.argv[1:4]
+exp_machine = int(exp_machine_str)
+
+with open(app_path, "rb") as f:
+    data = f.read()
+
+assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1
+fields = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
+e_machine = fields[1]
+e_phoff, e_shoff = fields[4], fields[5]
+e_phentsize, e_phnum = fields[8], fields[9]
+e_shentsize, e_shnum, e_shstrndx = fields[10], fields[11], fields[12]
+
+assert e_machine == exp_machine, f"expected e_machine {exp_machine}, got {e_machine}"
+fs_offset = max(e_shoff + e_shentsize * e_shnum, e_phoff + e_phentsize * e_phnum)
+assert data[fs_offset : fs_offset + 4] == b"hsqs", "missing hsqs magic"
+
+_, _, _, _, shstr_off, shstr_sz = struct.unpack_from("<IIQQQQ", data, e_shoff + e_shstrndx * e_shentsize)
+shstrtab = data[shstr_off : shstr_off + shstr_sz]
+secs = {}
+for i in range(e_shnum):
+    sh_name, sh_type, _, _, sh_off, sh_sz = struct.unpack_from("<IIQQQQ", data, e_shoff + i * e_shentsize)
+    end = shstrtab.find(b"\x00", sh_name)
+    name = shstrtab[sh_name:end].decode("ascii")
+    if name in (".digest_md5", ".sha256_sig") and sh_type != 8 and sh_sz > 0:
+        secs[name] = (sh_off, sh_sz)
+
+md5_off, md5_sz = secs[".digest_md5"]
+stored = data[md5_off : md5_off + md5_sz]
+buf = bytearray(data)
+for off, sz in secs.values():
+    buf[off : off + sz] = b"\x00" * sz
+calc = hashlib.md5(buf).digest()
+assert stored == calc, f".digest_md5 mismatch: stored={stored.hex()} calc={calc.hex()}"
+
+with open(sqfs_out, "wb") as out:
+    out.write(data[fs_offset:])
+PY
+
+  rm -rf "${unpack_dir}"
+  unsquashfs -no-progress -d "${unpack_dir}" "${sqfs_tmp}" >/dev/null
+  rm -f "${sqfs_tmp}"
+}
+
 write_release_json() {
   local out_path="$1"
   local sha="$2"
@@ -194,7 +338,7 @@ setup_case() {
   local name="$1"
   local state="${TEST_ROOT}/cases/${name}"
   rm -rf "${state}"
-  mkdir -p "${state}"
+  mkdir -p "${state}/patches"
   : > "${state}/calls.log"
   echo "${state}"
 }
@@ -202,15 +346,22 @@ setup_case() {
 run_repack() {
   local state="$1"
   local dry_run="${2:-0}"
-  PATH="${TEST_ROOT}/bin:${PATH}" \
-  FAKE_GH_STATE_DIR="${state}" \
-  GITHUB_REPOSITORY="owner/repack-test" \
-  GITHUB_EVENT_NAME="" \
-  UPSTREAM="DevilXD/TwitchDropsMiner" \
-  UPSTREAM_TAG="dev-build" \
-  RETRY_DELAY="0" \
-  DRY_RUN="${dry_run}" \
-  bash "${REPACK_SCRIPT}"
+  local patch_dir="${3:-${state}/patches}"
+  local patch_args=(-u PATCH_DIR)
+  if [[ "${patch_dir}" != "DEFAULT" ]]; then
+    patch_args=("PATCH_DIR=${patch_dir}")
+  fi
+  env \
+    "${patch_args[@]}" \
+    PATH="${TEST_ROOT}/bin:${PATH}" \
+    FAKE_GH_STATE_DIR="${state}" \
+    GITHUB_REPOSITORY="owner/repack-test" \
+    GITHUB_EVENT_NAME="" \
+    UPSTREAM="DevilXD/TwitchDropsMiner" \
+    UPSTREAM_TAG="dev-build" \
+    RETRY_DELAY="0" \
+    DRY_RUN="${dry_run}" \
+    bash "${REPACK_SCRIPT}"
 }
 
 assert_fail() {
@@ -402,4 +553,143 @@ echo "404" > "${state}/own_tag_status"
 assert_pass "13. retry transient download" run_repack "${state}" 0
 grep -qx "release create dev-0123456" "${state}/calls.log"
 
-echo "All 14 test checks passed."
+prepare_appimage_case() {
+  local name="$1"
+  local gui_content="$2"
+  local main_content="${3:-$'def main():\n    return 0\n'}"
+  local state
+  state="$(setup_case "${name}")"
+  make_fake_appimage "${state}/orig_x86.AppImage" 62 "${gui_content}" "${main_content}"
+  make_fake_appimage "${state}/orig_arm.AppImage" 183 "${gui_content}" "${main_content}"
+  make_zip_from_file "${state}/asset_101.zip" "Twitch.Drops.Miner-x86_64.AppImage" "${state}/orig_x86.AppImage"
+  make_zip_from_file "${state}/asset_102.zip" "Twitch.Drops.Miner-aarch64.AppImage" "${state}/orig_arm.AppImage"
+  write_release_json "${state}/upstream_1.json" \
+    "${SHA1}" "Last build date: ${TS_BUILD}" "${TS_ISO}" \
+    101 "$(sha_of "${state}/asset_101.zip")" "${TS_ISO}" \
+    102 "$(sha_of "${state}/asset_102.zip")" "${TS_ISO}"
+  echo "${state}"
+}
+
+SAMPLE_GUI_BEFORE=$'# leading 1\n# leading 2\ndef layout():\n    mode = "old_single_frame"\n    return mode\n'
+SAMPLE_GUI_AFTER=$'# leading 1\n# leading 2\ndef layout():\n    mode = "per_campaign_canvas"\n    return mode\n'
+SAMPLE_PATCH_1=$'--- a/gui.py\n+++ b/gui.py\n@@ -1,3 +1,3 @@\n def layout():\n-    mode = "old_single_frame"\n+    mode = "per_campaign_canvas"\n     return mode\n'
+SAMPLE_PATCH_2=$'--- a/main.py\n+++ b/main.py\n@@ -1,2 +1,2 @@\n def main():\n-    return 0\n+    return 1\n'
+
+# 14. Patch applied on x86_64 + aarch64, removes stale .pyc, updates .digest_md5, uses -p1 tag even if unpatched tag exists
+state="$(prepare_appimage_case "patch_applied" "${SAMPLE_GUI_BEFORE}")"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+echo "200" > "${state}/tag_status_dev-0123456"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_pass "14. patch applied" run_repack "${state}" 0
+grep -qx "release create dev-0123456-p1" "${state}/calls.log"
+[[ -f "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" ]]
+[[ -f "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage" ]]
+[[ -f "${state}/published_files/SHA256SUMS" ]]
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" 62 "${state}/verify_x86"
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage" 183 "${state}/verify_arm"
+for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
+  grep -q 'per_campaign_canvas' "${vdir}/usr/src/gui.py"
+  assert_not_grep "14. old content removed" "old_single_frame" "${vdir}/usr/src/gui.py"
+  [[ ! -e "${vdir}/usr/src/gui.py.orig" && ! -e "${vdir}/usr/src/gui.py.rej" ]]
+  [[ ! -e "${vdir}/usr/src/__pycache__/gui.cpython-310.pyc" ]]
+  [[ -f "${vdir}/usr/src/__pycache__/main.cpython-310.pyc" ]]
+done
+(cd "${state}/published_files" && sha256sum -c SHA256SUMS >/dev/null)
+if cmp -s "${state}/orig_x86.AppImage" "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage"; then
+  echo "FAIL [14. patch applied]: x86_64 AppImage unexpectedly unchanged" >&2
+  exit 1
+fi
+if cmp -s "${state}/orig_arm.AppImage" "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage"; then
+  echo "FAIL [14. patch applied]: aarch64 AppImage unexpectedly unchanged" >&2
+  exit 1
+fi
+grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+grep -q "$(sha256sum "${state}/asset_101.zip" | awk '{print $1}')" "${state}/published_notes.md"
+grep -q "$(sha256sum "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" | awk '{print $1}')" "${state}/published_notes.md"
+assert_not_grep "14. patched notes not unmodified" "unmodified" "${state}/published_notes.md"
+
+# 15. Existing -p1 release exits 0 early without downloading assets
+state="$(prepare_standard_case "patched_existing_skip")"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+echo "200" > "${state}/tag_status_dev-0123456-p1"
+assert_pass "15. existing -p1 skip" run_repack "${state}" 0
+assert_not_grep "15. existing -p1 skip" "releases/assets/" "${state}/calls.log"
+assert_not_grep "15. existing -p1 skip" "release create" "${state}/calls.log"
+
+# 16. Patch already present upstream auto-skips and keeps original .AppImage files unmodified
+state="$(prepare_appimage_case "patch_already_upstream" "${SAMPLE_GUI_AFTER}")"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_pass "16. patch auto-skip" run_repack "${state}" 0
+grep -qx "release create dev-0123456-p1" "${state}/calls.log"
+cmp -s "${state}/orig_x86.AppImage" "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage"
+cmp -s "${state}/orig_arm.AppImage" "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage"
+grep -q "unmodified" "${state}/published_notes.md"
+grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+
+# 17. Multi-patch lexical order: 0001 auto-skipped, 0002 applied (only modified file's .pyc deleted)
+state="$(prepare_appimage_case "multi_patch_order" "${SAMPLE_GUI_AFTER}")"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+printf '%s' "${SAMPLE_PATCH_2}" > "${state}/patches/0002-main-ret.patch"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_pass "17. multi-patch lexical" run_repack "${state}" 0
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" 62 "${state}/verify_x86"
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage" 183 "${state}/verify_arm"
+for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
+  grep -q 'return 1' "${vdir}/usr/src/main.py"
+  [[ ! -e "${vdir}/usr/src/__pycache__/main.cpython-310.pyc" ]]
+  [[ -f "${vdir}/usr/src/__pycache__/gui.cpython-310.pyc" ]]
+done
+grep -q "0002-main-ret.patch" "${state}/published_notes.md"
+grep -q "Skipped downstream patches" "${state}/published_notes.md"
+grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+
+# 18. Incompatible gui.py fails hard before creating release
+state="$(prepare_appimage_case "incompatible_gui" $'def incompatible():\n    pass\n')"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_fail "18. incompatible gui.py" run_repack "${state}" 0
+assert_not_grep "18. incompatible gui.py" "release create" "${state}/calls.log"
+
+# 19. Non-ELF AppImage fails cleanly when patches are configured
+state="$(prepare_standard_case "non_elf_with_patch")"
+printf '%s' "${SAMPLE_PATCH_1}" > "${state}/patches/0001-fix-x11-badalloc.patch"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_fail "19. non-elf with patch" run_repack "${state}" 0
+assert_not_grep "19. non-elf with patch" "release create" "${state}/calls.log"
+
+# 20. Smoke test using repository's default .github/patches/*.patch
+real_patch="${SCRIPT_DIR}/../patches/0001-fix-x11-badalloc-1237.patch"
+[[ -s "${real_patch}" ]]
+synth_gui="$(python3 - "${real_patch}" <<'PY'
+import re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    patch_text = f.read()
+lines = []
+in_gui = False
+for raw in patch_text.splitlines(keepends=True):
+    if raw.startswith("--- a/"):
+        in_gui = raw[6:].split("\t")[0].strip() == "gui.py"
+    elif in_gui and raw.startswith("@@ "):
+        m = re.match(r"@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", raw)
+        target_start = int(m.group(1))
+        while len(lines) < target_start - 1:
+            lines.append("\n")
+    elif in_gui and raw.startswith((" ", "-")) and not raw.startswith("--- "):
+        lines.append(raw[1:])
+sys.stdout.write("".join(lines))
+PY
+)"
+state="$(prepare_appimage_case "repo_default_patch" "${synth_gui}")"
+echo "404" > "${state}/tag_status_dev-0123456-p1"
+assert_pass "20. repo default patch smoke" run_repack "${state}" 0 DEFAULT
+grep -qx "release create dev-0123456-p1" "${state}/calls.log"
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" 62 "${state}/verify_x86"
+verify_repacked_appimage "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage" 183 "${state}/verify_arm"
+for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
+  [[ ! -e "${vdir}/usr/src/__pycache__/gui.cpython-310.pyc" ]]
+  [[ -f "${vdir}/usr/src/__pycache__/main.cpython-310.pyc" ]]
+done
+grep -q "0001-fix-x11-badalloc-1237.patch" "${state}/published_notes.md"
+
+echo "All 21 test checks passed."
