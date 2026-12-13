@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/repack.yml"
       - ".github/scripts/**"
+      - ".github/patches/**"
 
 # Serialize all publishing runs regardless of branch; isolate PR dry-runs per ref.
 concurrency:
@@ -33,6 +34,15 @@ jobs:
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "${GITHUB_SHA}" || git fetch --no-tags --depth=1 origin "${GITHUB_REF}"
           git checkout -q --detach FETCH_HEAD
+
+      - name: Ensure dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v unsquashfs >/dev/null || ! command -v mksquashfs >/dev/null || ! command -v patch >/dev/null; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squashfs-tools patch
+          fi
 
       - name: Lint scripts
         run: shellcheck .github/scripts/repack.sh .github/scripts/test_repack.sh
@@ -64,6 +74,15 @@ jobs:
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git fetch --no-tags --depth=1 origin "${GITHUB_SHA}" || git fetch --no-tags --depth=1 origin "${GITHUB_REF}"
           git checkout -q --detach FETCH_HEAD
+
+      - name: Ensure dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v unsquashfs >/dev/null || ! command -v mksquashfs >/dev/null || ! command -v patch >/dev/null; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squashfs-tools patch
+          fi
 
       - name: Check, verify, unpack and publish
         env:
