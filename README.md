@@ -5,6 +5,16 @@
 
 Original Repository: https://github.com/DevilXD/TwitchDropsMiner
 
+## Included Downstream Patches
+
+Every downstream fix lives in [`.github/patches/`](.github/patches), is applied on top of the verified upstream `.AppImage` binaries (`x86_64` and `aarch64`), and is automatically skipped once merged upstream:
+
+| Patch | Patched file(s) | Upstream issue | What changed |
+| --- | --- | --- | --- |
+| [`0001-fix-x11-badalloc-1237.patch`](.github/patches/0001-fix-x11-badalloc-1237.patch) | `usr/src/gui.py` | [DevilXD/TwitchDropsMiner#1237](https://github.com/DevilXD/TwitchDropsMiner/issues/1237) | Fixes Linux X11/Xwayland `BadAlloc` (`X_CreatePixmap`) crash with large inventories (~140+ campaigns) by giving each campaign frame in `InventoryOverview` its own hidden-by-default `tk.Canvas` window item instead of packing all campaigns into one tall `ttk.Frame` exceeding X11's 32,767 px pixmap limit. |
+
+Whenever at least one patch is applied, `repack.sh` also appends `-${PATCH_REV}` (e.g. `-p1`) to `X-AppImage-Version` in `*.desktop` and `__version__` in `usr/src/version.py` (and removes stale `.pyc` bytecode caches for modified modules) so **Gear Lever** and the app window title clearly distinguish patched builds from upstream. If all patches are skipped, the upstream `.AppImage` binaries remain byte-for-byte unmodified.
+
 ## How it works
 
 A GitHub Actions workflow ([`repack.yml`](.github/workflows/repack.yml)) delegates the pipeline logic to [`.github/scripts/repack.sh`](.github/scripts/repack.sh) and uses no third-party GitHub Actions or external `appimagetool` binaries (so it stays compatible with `allowed_actions: local_only`). Both jobs ensure `squashfs-tools` and `patch` from Ubuntu packages:
@@ -30,11 +40,10 @@ No upstream source code is stored in this repository.
   - Deletes stale Python bytecode caches (`<squashfs_root>/usr/src/__pycache__/<module>.*.pyc`) for patched modules so Python loads the patched source.
   - Only when at least one patch was applied: appends `-${PATCH_REV}` to `X-AppImage-Version` in `<squashfs_root>/*.desktop` and `__version__` in `usr/src/version.py` (invalidating `version.*.pyc` so Gear Lever and the window title display `16.dev.<sha7>-p<N>`), repacks with `mksquashfs ... -root-owned -noappend -comp zstd`, prepends the original ELF runtime, sets `+x`, and recalculates the 16-byte ELF `.digest_md5` section (zeroing `.digest_md5` and `.sha256_sig` while hashing). If all patches were skipped, the original `.AppImage` binary is left untouched.
 - **Tagging (`dev-<sha7>-p<N>`)**: Whenever `.github/patches/*.patch` files are configured, `PATCH_REV` (default `p1`, producing tags like `dev-99d12fd-p1`) is appended to `OWN_TAG` before the early existence check. Existing unpatched releases (such as `dev-99d12fd`) therefore still get a patched `-p1` release immediately, while subsequent cron runs skip early once `dev-99d12fd-p1` exists. Bump `PATCH_REV` (or pass the optional `workflow_dispatch` `patch_rev` input, e.g. `p2`) if patches or metadata change for an already-published upstream commit.
-- **Included patch**: [`0001-fix-x11-badalloc-1237.patch`](.github/patches/0001-fix-x11-badalloc-1237.patch) works around [DevilXD/TwitchDropsMiner#1237](https://github.com/DevilXD/TwitchDropsMiner/issues/1237) (X11/Xwayland `BadAlloc` / `X_CreatePixmap` crash with ~140+ campaigns).
 
 ## Releases
 
-Each release is tagged `dev-<sha7>` (when no patches are configured) or `dev-<sha7>-p<N>` (when `.github/patches/*.patch` files exist), where `<sha7>` is the upstream reference commit the binaries were built from. Release notes list the full commit, upstream build date, applied/skipped patches (if any), upstream ZIP SHA-256 checksums, and published `SHA256SUMS`.
+Each release is tagged `dev-<sha7>` (when no patches are configured) or `dev-<sha7>-p<N>` (when `.github/patches/*.patch` files exist), where `<sha7>` is the upstream reference commit the binaries were built from. Release notes list the full commit, upstream build date, applied/skipped patches (with affected files, summary, and upstream issue link), stamped version metadata (when patched), upstream ZIP SHA-256 checksums, and published `SHA256SUMS`.
 
 Files per release (asset names stay constant so **Gear Lever** detects updates automatically):
 

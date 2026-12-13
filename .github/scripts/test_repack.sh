@@ -610,6 +610,8 @@ if cmp -s "${state}/orig_arm.AppImage" "${state}/published_files/Twitch.Drops.Mi
   exit 1
 fi
 grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+grep -Fq "(\`usr/src/gui.py\`)" "${state}/published_notes.md"
+grep -Fq "Version metadata stamped with \`-p1\`: \`*.desktop\` (\`X-AppImage-Version\`), \`usr/src/version.py\` (\`__version__\`)." "${state}/published_notes.md"
 grep -q "$(sha256sum "${state}/asset_101.zip" | awk '{print $1}')" "${state}/published_notes.md"
 grep -q "$(sha256sum "${state}/published_files/Twitch.Drops.Miner-x86_64.AppImage" | awk '{print $1}')" "${state}/published_notes.md"
 assert_not_grep "14. patched notes not unmodified" "unmodified" "${state}/published_notes.md"
@@ -632,6 +634,8 @@ cmp -s "${state}/orig_x86.AppImage" "${state}/published_files/Twitch.Drops.Miner
 cmp -s "${state}/orig_arm.AppImage" "${state}/published_files/Twitch.Drops.Miner-aarch64.AppImage"
 grep -q "unmodified" "${state}/published_notes.md"
 grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+grep -Fq "(\`usr/src/gui.py\`)" "${state}/published_notes.md"
+assert_not_grep "16. unpatched notes no stamp" "Version metadata stamped" "${state}/published_notes.md"
 
 # 17. Multi-patch lexical order: 0001 auto-skipped, 0002 applied (only modified file's .pyc deleted)
 state="$(prepare_appimage_case "multi_patch_order" "${SAMPLE_GUI_AFTER}")"
@@ -647,8 +651,10 @@ for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
   [[ -f "${vdir}/usr/src/__pycache__/gui.cpython-310.pyc" ]]
 done
 grep -q "0002-main-ret.patch" "${state}/published_notes.md"
+grep -Fq "(\`usr/src/main.py\`)" "${state}/published_notes.md"
 grep -q "Skipped downstream patches" "${state}/published_notes.md"
 grep -q "0001-fix-x11-badalloc.patch" "${state}/published_notes.md"
+grep -Fq "(\`usr/src/gui.py\`)" "${state}/published_notes.md"
 
 # 18. Incompatible gui.py fails hard before creating release
 state="$(prepare_appimage_case "incompatible_gui" $'def incompatible():\n    pass\n')"
@@ -697,5 +703,7 @@ for vdir in "${state}/verify_x86" "${state}/verify_arm"; do
   [[ -f "${vdir}/usr/src/__pycache__/main.cpython-310.pyc" ]]
 done
 grep -q "0001-fix-x11-badalloc-1237.patch" "${state}/published_notes.md"
+grep -Fq -- "- \`0001-fix-x11-badalloc-1237.patch\` (\`usr/src/gui.py\`): Fix Linux X11/Xwayland BadAlloc (X_CreatePixmap) crash with large inventories ([DevilXD/TwitchDropsMiner#1237](https://github.com/DevilXD/TwitchDropsMiner/issues/1237))" "${state}/published_notes.md"
+grep -Fq "Version metadata stamped with \`-p1\`: \`*.desktop\` (\`X-AppImage-Version\`), \`usr/src/version.py\` (\`__version__\`)." "${state}/published_notes.md"
 
 echo "All 21 test checks passed."
