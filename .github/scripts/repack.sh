@@ -306,6 +306,76 @@ def cmd_update_md5(appimage_path):
         f.write(h.digest())
 
 
+def cmd_describe_patch(patch_path):
+    """Emit a Markdown bullet summarizing a patch's affected files, description, and bug link."""
+    patch_name = os.path.basename(patch_path)
+    description = ""
+    bug_url = ""
+    files = []
+    in_header = True
+    last_old_rel = ""
+
+    with open(patch_path, "r", encoding="utf-8", errors="replace") as f:
+        for raw_line in f:
+            line = raw_line.rstrip("\r\n")
+            if in_header:
+                if line == "---" or line.startswith(("diff --git ", "--- ")):
+                    in_header = False
+                else:
+                    m_desc = re.match(r"^Description:\s*(.+)$", line, re.IGNORECASE)
+                    if m_desc and not description:
+                        description = m_desc.group(1).strip()
+                    m_subj = re.match(r"^Subject:\s*(?:\[PATCH[^\]]*\]\s*)?(.+)$", line, re.IGNORECASE)
+                    if m_subj and not description:
+                        description = m_subj.group(1).strip()
+                    m_bug = re.match(r"^Bug(?:-[A-Za-z0-9-]+)?:\s*(\S+)\s*$", line, re.IGNORECASE)
+                    if m_bug and not bug_url:
+                        bug_url = m_bug.group(1).strip()
+
+            if line.startswith("--- "):
+                old_target = line[4:].split("\t", 1)[0].strip()
+                if old_target != "/dev/null" and "/" in old_target:
+                    last_old_rel = old_target.split("/", 1)[1]
+                else:
+                    last_old_rel = ""
+            elif line.startswith("+++ "):
+                new_target = line[4:].split("\t", 1)[0].strip()
+                rel = ""
+                if new_target == "/dev/null":
+                    rel = last_old_rel
+                elif "/" in new_target:
+                    rel = new_target.split("/", 1)[1]
+                elif new_target:
+                    rel = new_target
+                if rel:
+                    disp = f"usr/src/{rel}"
+                    if disp not in files:
+                        files.append(disp)
+                last_old_rel = ""
+
+    bug_md = ""
+    if bug_url:
+        m_gh = re.match(
+            r"^https://github\.com/([^/\s]+/[^/\s]+)/(?:issues|pull)/(\d+)/?$",
+            bug_url,
+        )
+        if m_gh:
+            bug_md = f"[{m_gh.group(1)}#{m_gh.group(2)}]({bug_url})"
+        else:
+            bug_md = bug_url
+
+    bullet = f"- `{patch_name}`"
+    if files:
+        bullet += " (" + ", ".join(f"`{p}`" for p in files) + ")"
+    if description and bug_md:
+        bullet += f": {description} ({bug_md})"
+    elif description:
+        bullet += f": {description}"
+    elif bug_md:
+        bullet += f" ({bug_md})"
+    print(bullet)
+
+
 def main():
     cmd = sys.argv[1]
     if cmd == "split":
@@ -316,6 +386,8 @@ def main():
         cmd_clean_pyc(*sys.argv[2:4])
     elif cmd == "stamp-version":
         cmd_stamp_version(*sys.argv[2:4])
+    elif cmd == "describe-patch":
+        cmd_describe_patch(*sys.argv[2:3])
     elif cmd == "update-md5":
         cmd_update_md5(*sys.argv[2:3])
     else:
@@ -595,15 +667,17 @@ RELEASE_FILES+=("${WORK_DIR}/release_assets/SHA256SUMS")
     echo
     echo "Applied downstream patches:"
     for patch_name in "${APPLIED_PATCHES[@]}"; do
-      echo "- \`${patch_name}\`"
+      appimage_tool describe-patch "${PATCH_DIR}/${patch_name}"
     done
     if (( ${#SKIPPED_PATCHES[@]} > 0 )); then
       echo
       echo "Skipped downstream patches (already present upstream):"
       for patch_name in "${SKIPPED_PATCHES[@]}"; do
-        echo "- \`${patch_name}\`"
+        appimage_tool describe-patch "${PATCH_DIR}/${patch_name}"
       done
     fi
+    echo
+    echo "Version metadata stamped with \`-${PATCH_REV}\`: \`*.desktop\` (\`X-AppImage-Version\`), \`usr/src/version.py\` (\`__version__\`)."
     echo
     echo "SHA-256 of the published patched files (also attached as \`SHA256SUMS\`):"
   else
@@ -612,7 +686,7 @@ RELEASE_FILES+=("${WORK_DIR}/release_assets/SHA256SUMS")
       echo
       echo "Skipped downstream patches (already present upstream):"
       for patch_name in "${SKIPPED_PATCHES[@]}"; do
-        echo "- \`${patch_name}\`"
+        appimage_tool describe-patch "${PATCH_DIR}/${patch_name}"
       done
     fi
     echo
